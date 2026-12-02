@@ -21,6 +21,14 @@ test("uses the platform-specific build output for each deployment target", async
     buildCommand: "npm run build:edgeone",
     installCommand: "npm ci",
     outputDirectory: ".next",
+    schedules: [{
+      name: "daily-climate-sampling",
+      cron: "0 2 * * *",
+      path: "/api/ai/climate/v1/daily",
+      method: "POST",
+      payload: { source: "edgeone-schedule-v1" },
+      timezone: "Asia/Shanghai",
+    }],
   });
   assert.equal(vercel.buildCommand, "npm run build:vercel");
 });

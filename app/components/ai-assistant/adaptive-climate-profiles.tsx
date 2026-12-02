@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useClimateObserver } from "../../use-climate-observer";
 
 type Option = { ref: string; name: string; room: string };
 type Actuator = { actuatorRef: string; actuatorName: string; actuatorRoom: string; capabilityRevision: string; modeLabels?: Record<string, string>; lastSampleAt: string | null };
@@ -46,7 +45,6 @@ export default function AdaptiveClimateProfiles({ homeId, homeName }: { homeId?:
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : "无法读取气候档案"); }
   }, [homeId]);
-  const observer = useClimateObserver(homeId ?? "", Boolean(homeId), load);
   useEffect(() => { const timer = window.setTimeout(() => void load(), 0); return () => window.clearTimeout(timer); }, [load]);
   const roomNames = useMemo(() => Array.from(new Set((data?.inventory?.sensors ?? []).map(item => item.room))), [data]);
   const materialChanges = useMemo(() => { if (!data?.draftProfile || !data.reviewedProfile) return []; const before = new Map(data.reviewedProfile.rooms.flatMap(room => room.cells.map(cell => [`${room.roomRef}:${room.actuatorRef}:${cell.timeWindow}:${cell.ambientBand}`, cell]))); return data.draftProfile.rooms.flatMap(room => room.cells.filter(cell => { const old = before.get(`${room.roomRef}:${room.actuatorRef}:${cell.timeWindow}:${cell.ambientBand}`); return !old || old.derivedMode !== cell.derivedMode || (old.derivedTargetTemperature !== null && cell.derivedTargetTemperature !== null && Math.abs(old.derivedTargetTemperature - cell.derivedTargetTemperature) >= 1); }).map(cell => `${room.roomRef} ${cell.timeWindow}/${cell.ambientBand}`)); }, [data]);
@@ -61,7 +59,7 @@ export default function AdaptiveClimateProfiles({ homeId, homeName }: { homeId?:
   return <section className="climate-panel" aria-labelledby="climate-title">
     <div className="climate-heading"><div><p className="eyebrow">AI · 只读学习</p><h2 id="climate-title">自适应气候档案</h2><p>{homeName ?? "当前家庭"} · 从手动调温中学习</p></div><label className="climate-toggle"><input type="checkbox" checked={data?.enabled ?? false} onChange={event => setData(current => current ? { ...current, enabled: event.target.checked } : current)} />启用采样</label></div>
     <p className="climate-notice" role="note">档案仅供查看，不会控制设备。</p>
-    <p className={`climate-observer ${observer.state}`} role="status">周期采样：{observer.label}。有效状态即使没有手动调整也会保存为历史点。</p>
+    <p className="climate-observer active" role="status">云端每日采样：每天 02:00（Asia/Shanghai）执行；浏览器不会轮询完整历史。</p>
     {!!materialChanges.length && <p className="climate-notice" role="status">已审阅版本已过期：{materialChanges.length} 个档案单元发生实质变化。</p>}
     {error && <p className="climate-error" role="alert">{error}</p>}
     {notice && <p className="climate-success" role="status">{notice}</p>}

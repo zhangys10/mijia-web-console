@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { readXiaomiSession } from "../../../../lib/xiaomi-cloud";
+import { deleteScheduledXiaomiSession } from "../../../../lib/ai/climate/scheduled-session-store";
 
 export async function GET() {
   try {
@@ -12,6 +13,11 @@ export async function GET() {
 }
 
 export async function DELETE() {
+  const value = (await cookies()).get("xiaomi_session")?.value;
+  if (value) try {
+    const session = await readXiaomiSession(value, process.env.XIAOMI_SESSION_SECRET);
+    await deleteScheduledXiaomiSession(session.userId, process.env);
+  } catch { /* Always complete local logout; an expired encrypted binding self-cleans. */ }
   const response = NextResponse.json({ ok: true });
   response.cookies.delete("xiaomi_session");
   response.cookies.delete("xiaomi_qr");

@@ -1,7 +1,8 @@
 # Climate profile Phase 1 validation
 
 - Configure sensor/actuator pairs and confirm only opaque references reach the browser.
-- Verify immediate, visible two-minute sampling; visibility/network resume; cancellation;
+- Verify the EdgeOne schedule runs once at 02:00 Asia/Shanghai, duplicate triggers are
+  idempotent, expired encrypted bindings self-clean, and no browser sampling request occurs;
   one request in flight; and 5/15-minute backoff.
 - Verify 15-minute sample deduplication, two-sample external stabilization, confirmed
   Console-write attribution, 90-day retention, and home-isolated Blob keys.
