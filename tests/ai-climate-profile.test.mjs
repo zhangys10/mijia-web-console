@@ -61,10 +61,28 @@ test("periodic valid status creates points without creating preference observati
   assert.equal(saved.samples[0].power, true);
   assert.equal(firstResult.newSamples, 1);
   const payload = climateDerivationPayload(saved);
-  assert.equal(payload.historyPoints.length, 2);
-  assert.equal(payload.historyPoints[0].mode, null);
-  assert.equal(payload.historyPoints[0].localHour, 8);
+  assert.equal(payload.cells.length, 1);
+  assert.equal(payload.cells[0].history.count, 2);
+  assert.deepEqual(payload.cells[0].history.modeCounts, []);
+  assert.equal(payload.cells[0].timeWindow, "06-12");
   assert.doesNotMatch(JSON.stringify(payload), /\"did\"|\"siid\"|\"piid\"/);
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) < 64 * 1024);
+});
+
+test("climate derivation compacts worst-case multibyte evidence below the Agent body limit", () => {
+  const samples = Array.from({ length: 80 }, (_, index) => ({
+    sampleRef: `sample_${index.toString(16).padStart(24, "0")}`,
+    roomRef: `room_${index.toString(16).padStart(24, "0")}`,
+    actuatorRef: `actuator_${index.toString(16).padStart(24, "0")}`,
+    ambientTemperature: 29,
+    targetTemperature: 24,
+    mode: "制".repeat(40),
+    power: true,
+    capturedAt: new Date(Date.UTC(2026, 0, 1 + index % 90)).toISOString(),
+  }));
+  const payload = climateDerivationPayload({ timezone: "Asia/Shanghai", observations: [], samples });
+  assert.equal(payload.cells.length, 80);
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) < 64 * 1024);
 });
 
 test("boiler capability selection uses only the thermostat setpoint and thermostat power", () => {

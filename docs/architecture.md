@@ -62,9 +62,12 @@ realm 固定为 `production`；各部署环境用不同的 token Secret 隔离�
 ## Adaptive climate profiles (Phase 1)
 
 The authenticated 3D view runs a visible/online observer with one request in flight,
-two-minute jittered sampling, and 5/15-minute backoff. `/api/ai/climate/v1/*` authorizes
+daily EdgeOne cloud sampling at 02:00 Asia/Shanghai. `/api/ai/climate/v1/*` authorizes
 the selected home, resolves configured MIoT properties server-side, and stores private
-bindings and 90-day history in `mijia-ai-climate-memory-v1`. Browser payloads contain only
+bindings and 90-day history in `mijia-ai-climate-memory-v1`. The browser never polls or
+receives the full history for sampling. A separate Blob namespace holds a seven-day,
+AES-GCM-sealed Xiaomi session binding keyed by a user hash. Agent requests contain only
+bounded, aggregated evidence cells; raw history remains in the Console store. Browser payloads contain only
 opaque references. Stable external changes need two samples; Console changes need a
 successful write and matching readback. The Console sends bounded identifier-free
 observations to the Agent for deterministic derivation. These routes have no device-write,

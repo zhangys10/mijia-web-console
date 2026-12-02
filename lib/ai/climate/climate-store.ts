@@ -237,7 +237,7 @@ export async function updateClimateConfig(session: XiaomiSession, homeId: string
   return { state, inventory: { sensors: inventory.sensors.map(({ ref, name, room }) => ({ ref, name, room })), actuators: inventory.actuators.map(({ ref, name, room }) => ({ ref, name, room })) } };
 }
 
-export async function sampleClimate(session: XiaomiSession, homeId: string, supplied?: ClimateStore, env: Record<string, string | undefined> = {}, now = new Date(), requester: typeof xiaomiRequest = xiaomiRequest) {
+export async function sampleClimate(session: XiaomiSession, homeId: string, supplied?: ClimateStore, env: Record<string, string | undefined> = {}, now = new Date(), requester: typeof xiaomiRequest = xiaomiRequest, sampleBucketMs = 900000) {
   const state = await readClimateState(homeId, supplied, env);
   if (!state.enabled || !state.rooms.length) return { state, sampled: false, newSamples: 0, acceptedOverrides: 0 };
   const plans = new Map<string, PropertyPlan>();
@@ -261,7 +261,7 @@ export async function sampleClimate(session: XiaomiSession, homeId: string, supp
     const validTarget = typeof target === "number" && Number.isFinite(target) && target >= range.min && target <= range.max && Math.abs((target - range.min) / range.step - Math.round((target - range.min) / range.step)) < 1e-6;
     const validMode = !actuator.mode || Boolean(actuator.modes?.some(value => value === rawMode));
     if (typeof ambient !== "number" || !Number.isFinite(ambient) || !validTarget || !validMode) { state.runtime[runtimeKey] = { ...runtime, lastSampleAt: capturedAt }; continue; }
-    const mode = actuator.mode ? String(rawMode) : null, bucket = Math.floor(now.getTime() / 900000), sampleRef = `sample_${(await digest(`${room.roomRef}:${actuator.actuatorRef}:${bucket}`)).slice(0, 24)}`;
+    const mode = actuator.mode ? String(rawMode) : null, bucket = Math.floor(now.getTime() / sampleBucketMs), sampleRef = `sample_${(await digest(`${room.roomRef}:${actuator.actuatorRef}:${bucket}`)).slice(0, 24)}`;
     const powerOn = powerValue(power);
     if (!state.samples.some(item => item.sampleRef === sampleRef)) {
       state.samples.push({ sampleRef, roomRef: room.roomRef, actuatorRef: actuator.actuatorRef, ambientTemperature: ambient, targetTemperature: target, mode, power: powerOn, capturedAt });

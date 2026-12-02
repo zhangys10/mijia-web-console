@@ -1,5 +1,15 @@
 {
   "buildCommand": "npm run build:edgeone",
   "installCommand": "npm ci",
-  "outputDirectory": ".next"
+  "outputDirectory": ".next",
+  "schedules": [
+    {
+      "name": "daily-climate-sampling",
+      "cron": "0 2 * * *",
+      "path": "/api/ai/climate/v1/daily",
+      "method": "POST",
+      "payload": { "source": "edgeone-schedule-v1" },
+      "timezone": "Asia/Shanghai"
+    }
+  ]
 }

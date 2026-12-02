@@ -2,7 +2,7 @@ const SAFE_CODE = /^[A-Z0-9_:-]{1,64}$/;
 const SAFE_REQUEST_ID = /^[A-Za-z0-9-]{8,128}$/;
 
 type StoreErrorContext = {
-  component: "spatial_layout" | "climate_memory" | "assistant_exposure" | "action_ledger";
+  component: "spatial_layout" | "climate_memory" | "assistant_exposure" | "action_ledger" | "scheduled_xiaomi_session";
   operation: string;
 };
 

@@ -5,7 +5,8 @@ import { ClimateError, climateInventory, deleteClimateState, publicClimateState,
 type Action = "config" | "sample" | "observations" | "profiles" | "derive" | "review" | "memory";
 type Dependencies = { store?: ClimateStore; homes?: typeof listHomes; fetch?: typeof fetch };
 const MAX_BODY = 64 * 1024;
-const MAX_DERIVATION_EVIDENCE = 160;
+const MAX_DERIVATION_EVIDENCE = 80;
+const MAX_MANUAL_EVIDENCE = 40;
 
 function homeIdOf(request: Request, body?: unknown) {
   const candidate = body && typeof body === "object" && !Array.isArray(body)
@@ -22,20 +23,48 @@ function localContext(capturedAt: string, timezone: string) {
   return { localHour: Number(parts.find(item => item.type === "hour")?.value ?? value.getUTCHours()), dayOfWeek: Math.max(1, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(weekday) + 1) };
 }
 
+function ambientBand(value: number) { return value < 16 ? "below-16" : value < 20 ? "16-20" : value < 24 ? "20-24" : value < 28 ? "24-28" : "28-plus"; }
+
 export function climateDerivationPayload(state: Awaited<ReturnType<typeof readClimateState>>) {
-  const observations = state.observations.slice(-Math.min(80, MAX_DERIVATION_EVIDENCE));
-  const historyPoints = state.samples.slice(-(MAX_DERIVATION_EVIDENCE - observations.length)).map(sample => ({
-    sampleRef: sample.sampleRef,
-    roomRef: sample.roomRef,
-    actuatorRef: sample.actuatorRef,
-    ambientTemperature: sample.ambientTemperature,
-    targetTemperature: sample.targetTemperature,
-    mode: sample.mode,
-    powerOn: sample.power,
-    capturedAt: sample.capturedAt,
-    ...localContext(sample.capturedAt, state.timezone),
-  }));
-  return { timezone: state.timezone, observations, historyPoints };
+  const observations = state.observations.slice(-Math.min(MAX_MANUAL_EVIDENCE, MAX_DERIVATION_EVIDENCE));
+  const history = state.samples.slice(-(MAX_DERIVATION_EVIDENCE - observations.length));
+  type Point = { kind: "manual" | "history"; roomRef: string; actuatorRef: string; ambientTemperature: number; targetTemperature: number; mode: string | null; powerOn: boolean | null; capturedAt: string; localHour: number };
+  const points: Point[] = [
+    ...observations.filter(item => !item.excluded).map(item => ({ kind: "manual" as const, ...item })),
+    ...history.map(item => ({ kind: "history" as const, ...item, powerOn: item.power, ...localContext(item.capturedAt, state.timezone) })),
+  ];
+  const grouped = new Map<string, Point[]>();
+  for (const point of points) {
+    const timeWindow = `${String(Math.floor(point.localHour / 6) * 6).padStart(2, "0")}-${String(Math.floor(point.localHour / 6) * 6 + 6).padStart(2, "0")}`;
+    const key = JSON.stringify([point.roomRef, point.actuatorRef, timeWindow, ambientBand(point.ambientTemperature)]);
+    grouped.set(key, [...(grouped.get(key) ?? []), point]);
+  }
+  const cells = [...grouped].map(([key, items]) => {
+    const [roomRef, actuatorRef, timeWindow, band] = JSON.parse(key) as string[];
+    const newest = Math.max(...items.map(item => Date.parse(item.capturedAt)));
+    const summary = (kind: Point["kind"]) => {
+      const selected = items.filter(item => item.kind === kind);
+      if (!selected.length) return undefined;
+      const targets = new Map<number, number>(), modes = new Map<string, number>(), modeCounts = new Map<string, number>();
+      for (const item of selected) {
+        const ageDays = Math.max(0, newest - Date.parse(item.capturedAt)) / 86400000;
+        const weight = (kind === "manual" ? 4 : 1) * (item.powerOn === false ? 0.5 : 1) * Math.pow(0.5, ageDays / 30);
+        targets.set(item.targetTemperature, (targets.get(item.targetTemperature) ?? 0) + weight);
+        if (item.mode !== null) { modes.set(item.mode, (modes.get(item.mode) ?? 0) + weight); modeCounts.set(item.mode, (modeCounts.get(item.mode) ?? 0) + 1); }
+      }
+      return {
+        count: selected.length,
+        dates: [...new Set(selected.map(item => item.capturedAt.slice(0, 10)))],
+        from: selected.map(item => item.capturedAt).sort()[0],
+        to: selected.map(item => item.capturedAt).sort().at(-1),
+        targets: [...targets].map(([value, weight]) => [value, Number(weight.toFixed(6))]),
+        modes: [...modes].map(([value, weight]) => [value, Number(weight.toFixed(6))]),
+        modeCounts: [...modeCounts],
+      };
+    };
+    return { roomRef, actuatorRef, timeWindow, ambientBand: band, manual: summary("manual"), history: summary("history") };
+  });
+  return { timezone: state.timezone, cells };
 }
 
 export function climateDerivationHeaders(secret: string, requestId = crypto.randomUUID()) {
@@ -47,22 +76,27 @@ export function climateDerivationHeaders(secret: string, requestId = crypto.rand
   };
 }
 
-async function derive(homeId: string, context: AiWebContext, dependencies: Dependencies) {
-  const state = await readClimateState(homeId, dependencies.store, context.env);
-  const base = context.env.AI_AGENT_BASE_URL?.replace(/\/$/, "");
-  const secret = context.env.AI_AGENT_INTERNAL_SECRET;
+export async function deriveClimateProfile(homeId: string, state: Awaited<ReturnType<typeof readClimateState>>, env: Record<string, string | undefined>, store?: ClimateStore, fetcher: typeof fetch = fetch) {
+  const base = env.AI_AGENT_BASE_URL?.replace(/\/$/, "");
+  const secret = env.AI_AGENT_INTERNAL_SECRET;
   if (!base || !secret) throw new ClimateError("AI_CLIMATE_DERIVATION_UNAVAILABLE", 503);
-  const response = await (dependencies.fetch ?? fetch)(`${base}/climate-profile`, {
+  const body = JSON.stringify(climateDerivationPayload(state));
+  if (new TextEncoder().encode(body).byteLength > MAX_BODY) throw new ClimateError("AI_CLIMATE_DERIVATION_UNAVAILABLE", 503);
+  const response = await fetcher(`${base}/climate-profile`, {
     method: "POST", headers: climateDerivationHeaders(secret),
-    body: JSON.stringify(climateDerivationPayload(state)),
+    body,
   });
   if (!response.ok) throw new ClimateError("AI_CLIMATE_DERIVATION_UNAVAILABLE", 502);
   const profile = await response.json() as typeof state.draftProfile;
   state.draftProfile = profile;
   if (profile && !state.profileRevisions.some(item => item.revision === profile.revision)) state.profileRevisions.push(profile);
   state.updatedAt = new Date().toISOString();
-  await writeClimateState(homeId, state, dependencies.store, context.env);
+  await writeClimateState(homeId, state, store, env);
   return state;
+}
+
+async function derive(homeId: string, context: AiWebContext, dependencies: Dependencies) {
+  return deriveClimateProfile(homeId, await readClimateState(homeId, dependencies.store, context.env), context.env, dependencies.store, dependencies.fetch);
 }
 
 export async function climateRequest(context: AiWebContext, action: Action, dependencies: Dependencies = {}) {
@@ -92,7 +126,7 @@ export async function climateRequest(context: AiWebContext, action: Action, depe
       const result = await sampleClimate(session, homeId, dependencies.store, context.env);
       let derivationPending = false;
       if (result.newSamples || result.acceptedOverrides) try { result.state = await derive(homeId, context, dependencies); } catch { derivationPending = true; }
-      return jsonResponse({ ...publicClimateState(result.state), sampled: result.sampled, newSamples: result.newSamples, acceptedOverrides: result.acceptedOverrides, derivationPending }, 200);
+      return jsonResponse({ sampled: result.sampled, updatedAt: result.state.updatedAt, newSamples: result.newSamples, acceptedOverrides: result.acceptedOverrides, derivationPending }, 200);
     }
     if (action === "observations") {
       const state = await readClimateState(homeId, dependencies.store, context.env);
