@@ -7,6 +7,7 @@ export type ClimateStore = {
   get(key: string, options?: { type?: "json"; consistency?: "strong" | "eventual" }): Promise<unknown>;
   setJSON(key: string, value: unknown, options?: { onlyIfNew?: boolean }): Promise<void>;
   delete?(key: string): Promise<void>;
+  list?(options?: { prefix?: string; consistency?: "strong" | "eventual" }): Promise<{ blobs: Array<{ key: string }> }>;
 };
 type PropertyPlan = { did: string; siid: number; piid: number };
 type ConfiguredActuator = {
@@ -69,25 +70,81 @@ const text = (value: unknown) => typeof value === "string" || typeof value === "
 async function digest(value: string) { return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, "0")).join(""); }
 const propertyKey = (value: PropertyPlan) => `${value.did}\0${value.siid}.${value.piid}`;
 
-function storeFor(env: Record<string, string | undefined>): ClimateStore {
-  const name = env.AI_CLIMATE_MEMORY_STORE?.trim() || "mijia-ai-climate-memory-v1";
+function blobStore(name: string, env: Record<string, string | undefined>): ClimateStore {
   const projectId = env.PAGES_PROJECT_ID?.trim(), token = env.PAGES_BLOB_API_TOKEN?.trim();
   return (projectId && token ? getStore({ name, projectId, token }) : getStore(name)) as ClimateStore;
 }
+function currentStoreName(env: Record<string, string | undefined>) { return env.AI_CLIMATE_MEMORY_STORE_V2?.trim() || "mijia-ai-climate-memory-v2"; }
+function legacyStoreName(env: Record<string, string | undefined>) { return env.AI_CLIMATE_MEMORY_STORE?.trim() || "mijia-ai-climate-memory-v1"; }
+function requireDistinctStoreNames(env: Record<string, string | undefined>) {
+  if (currentStoreName(env) === legacyStoreName(env)) throw new ClimateError("AI_CLIMATE_STORE_CONFIG_INVALID", 500);
+}
+function storeFor(env: Record<string, string | undefined>): ClimateStore {
+  return blobStore(currentStoreName(env), env);
+}
+function legacyStoreFor(env: Record<string, string | undefined>): ClimateStore {
+  return blobStore(legacyStoreName(env), env);
+}
 async function homeKey(homeId: string) { return `homes/${await digest(homeId)}.json`; }
+
+function parseState(value: unknown) {
+  if (!value || typeof value !== "object" || (value as { version?: unknown }).version !== 1) throw new Error("invalid climate state");
+  const state = value as ClimateState;
+  for (const room of state.rooms) {
+    const legacy = room as ConfiguredRoom & { actuator?: ConfiguredActuator; actuatorRef?: string; actuatorName?: string; capabilityRevision?: string };
+    if (!room.actuators && legacy.actuator && legacy.actuatorRef) room.actuators = [{ ...legacy.actuator, actuatorRef: legacy.actuatorRef, actuatorName: legacy.actuatorName ?? "气候设备", actuatorRoom: room.roomName, capabilityRevision: legacy.capabilityRevision ?? "legacy" }];
+  }
+  state.profileRevisions ??= state.draftProfile ? [state.draftProfile] : [];
+  return state;
+}
+
+function configurationOnly(state: ClimateState, now = new Date()): ClimateState {
+  return { ...state, samples: [], observations: [], runtime: {}, draftProfile: null, profileRevisions: [], reviewedRevision: null, reviewedAt: null, updatedAt: now.toISOString() };
+}
+
+async function migrateLegacyHome(homeId: string, env: Record<string, string | undefined>, current: ClimateStore) {
+  requireDistinctStoreNames(env);
+  const key = await homeKey(homeId), legacy = legacyStoreFor(env);
+  if (!legacy.delete) throw new ClimateError("AI_CLIMATE_STORE_UNAVAILABLE", 503);
+  const raw = await legacy.get(key, { type: "json", consistency: "strong" });
+  if (raw === null) return emptyState();
+  let next = emptyState();
+  try { next = configurationOnly(parseState(raw)); } catch { /* Invalid legacy data is deleted, never returned. */ }
+  await current.setJSON(key, next, { onlyIfNew: true });
+  await legacy.delete(key);
+  return next;
+}
+
+export async function migrateLegacyClimateStore(env: Record<string, string | undefined> = {}, current = storeFor(env), legacy = legacyStoreFor(env)) {
+  requireDistinctStoreNames(env);
+  if (!legacy.list || !legacy.delete) throw new ClimateError("AI_CLIMATE_STORE_UNAVAILABLE", 503);
+  let migrated = 0, deleted = 0;
+  try {
+    const result = await legacy.list({ prefix: "homes/", consistency: "strong" });
+    for (const { key } of result.blobs) {
+      const existing = await current.get(key, { type: "json", consistency: "strong" });
+      if (existing === null) {
+        const raw = await legacy.get(key, { type: "json", consistency: "strong" });
+        if (raw !== null) {
+          let next: ClimateState | null = null;
+          try { next = configurationOnly(parseState(raw)); } catch { /* Invalid legacy objects are deleted below. */ }
+          if (next) { await current.setJSON(key, next, { onlyIfNew: true }); migrated++; }
+        }
+      }
+      await legacy.delete(key); deleted++;
+    }
+    return { migrated, deleted };
+  } catch (error) {
+    logStoreError({ component: "climate_memory", operation: "migrate_legacy_store" }, error);
+    throw new ClimateError("AI_CLIMATE_STORE_UNAVAILABLE", 503);
+  }
+}
 
 export async function readClimateState(homeId: string, supplied?: ClimateStore, env: Record<string, string | undefined> = {}) {
   try {
-    const value = await (supplied ?? storeFor(env)).get(await homeKey(homeId), { type: "json", consistency: "strong" });
-    if (value === null) return emptyState();
-    if (!value || typeof value !== "object" || (value as { version?: unknown }).version !== 1) throw new Error("invalid climate state");
-    const state = value as ClimateState;
-    for (const room of state.rooms) {
-      const legacy = room as ConfiguredRoom & { actuator?: ConfiguredActuator; actuatorRef?: string; actuatorName?: string; capabilityRevision?: string };
-      if (!room.actuators && legacy.actuator && legacy.actuatorRef) room.actuators = [{ ...legacy.actuator, actuatorRef: legacy.actuatorRef, actuatorName: legacy.actuatorName ?? "气候设备", actuatorRoom: room.roomName, capabilityRevision: legacy.capabilityRevision ?? "legacy" }];
-    }
-    state.profileRevisions ??= state.draftProfile ? [state.draftProfile] : [];
-    return state;
+    const store = supplied ?? storeFor(env), value = await store.get(await homeKey(homeId), { type: "json", consistency: "strong" });
+    if (value === null) return supplied ? emptyState() : await migrateLegacyHome(homeId, env, store);
+    return parseState(value);
   } catch (error) {
     logStoreError({ component: "climate_memory", operation: "read_state" }, error);
     throw new ClimateError("AI_CLIMATE_STORE_UNAVAILABLE", 503);
@@ -307,10 +364,16 @@ export async function noteConsoleClimateWrite(homeId: string, did: string, siid:
 }
 
 export function publicClimateState(state: ClimateState, inventory?: ClimateInventory) {
+  const samples = [...state.samples].sort((left, right) => Date.parse(right.capturedAt) - Date.parse(left.capturedAt));
+  const latestByPair = new Map<string, (typeof samples)[number]>();
+  for (const sample of samples) if (!latestByPair.has(`${sample.roomRef}:${sample.actuatorRef}`)) latestByPair.set(`${sample.roomRef}:${sample.actuatorRef}`, sample);
+  const latestSamples = [...latestByPair.values()].slice(0, 40);
   return {
     enabled: state.enabled, timezone: state.timezone, updatedAt: state.updatedAt,
     rooms: state.rooms.map(({ roomRef, roomName, sensorRef, sensorName, actuators }) => ({ roomRef, roomName, sensorRef, sensorName, actuators: actuators.map(({ actuatorRef, actuatorName, actuatorRoom, capabilityRevision, modeLabels }) => ({ actuatorRef, actuatorName, actuatorRoom, capabilityRevision, modeLabels, lastSampleAt: state.runtime[`${roomRef}:${actuatorRef}`]?.lastSampleAt ?? null })) })),
-    inventory, observations: state.observations, samples: state.samples.slice(-1000), draftProfile: state.draftProfile,
+    inventory, recentObservations: state.observations.slice(-20), latestSamples,
+    evidenceSummary: { sampleCount: state.samples.length, observationCount: state.observations.length },
+    draftProfile: state.draftProfile,
     reviewedProfile: state.profileRevisions.find(item => item.revision === state.reviewedRevision) ?? null,
     reviewedRevision: state.reviewedRevision, reviewedAt: state.reviewedAt,
   };

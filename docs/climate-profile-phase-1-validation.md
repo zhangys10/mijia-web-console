@@ -2,10 +2,15 @@
 
 - Configure sensor/actuator pairs and confirm only opaque references reach the browser.
 - Verify the EdgeOne schedule runs once at 02:00 Asia/Shanghai, duplicate triggers are
-  idempotent, expired encrypted bindings self-clean, and no browser sampling request occurs;
-  one request in flight; and 5/15-minute backoff.
-- Verify 15-minute sample deduplication, two-sample external stabilization, confirmed
+  idempotent, expired encrypted bindings self-clean, and no browser sampling request occurs.
+- Verify daily sample deduplication, two-sample external stabilization, confirmed
   Console-write attribution, 90-day retention, and home-isolated Blob keys.
+- Verify browser climate responses never contain `samples`, `observations`, private MIoT
+  plans or the revision archive: only 20 recent observations, up to 40 latest pair states,
+  counts and the current/reviewed profiles are allowed.
+- Seed the v1 namespace, deploy v2, and verify configuration is preserved while samples,
+  observations, profiles and runtime state are discarded and every migrated v1 object is
+  deleted. Verify identical v1/v2 namespace configuration fails closed.
 - Verify periodic ambient/setpoint/mode points can produce a provisional recommendation
   without manual changes. Confirm AC recommendations include mode, while manual changes
   remain higher-weight evidence and are required for a learned cell. Published AC mode

@@ -138,7 +138,7 @@ export async function climateRequest(context: AiWebContext, action: Action, depe
         observation.excluded = value.excluded;
         await writeClimateState(homeId, state, dependencies.store, context.env);
       }
-      return jsonResponse({ observations: state.observations }, 200);
+      return jsonResponse({ recentObservations: state.observations.slice(-20), observationCount: state.observations.length }, 200);
     }
     if (action === "derive") return jsonResponse(publicClimateState(await derive(homeId, context, dependencies)), 200);
     if (action === "review") {
