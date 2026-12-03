@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { deleteClimateState, publicClimateState, readClimateState, reconcileClimateConfig, sampleClimate, selectClimateProperties, writeClimateState } from "../lib/ai/climate/climate-store.ts";
+import { deleteClimateState, migrateLegacyClimateStore, publicClimateState, readClimateState, reconcileClimateConfig, sampleClimate, selectClimateProperties, writeClimateState } from "../lib/ai/climate/climate-store.ts";
 import { climateDerivationHeaders, climateDerivationPayload } from "../lib/ai/api/climate.ts";
 
 function memoryStore() {
@@ -12,6 +12,7 @@ function memoryStore() {
     async get(key) { return values.get(key) ?? null; },
     async setJSON(key, value) { values.set(key, structuredClone(value)); },
     async delete(key) { values.delete(key); },
+    async list({ prefix } = {}) { return { blobs: [...values.keys()].filter(key => !prefix || key.startsWith(prefix)).map(key => ({ key })) }; },
   };
 }
 
@@ -22,10 +23,61 @@ test("climate Blob keys isolate homes and public state omits Xiaomi addresses", 
   first.rooms.push({ roomRef: "room_aaaaaaaaaaaaaaaaaaaaaaaa", roomName: "卧室", sensorRef: "sensor_aaaaaaaaaaaaaaaaaaaaaaaa", actuatorRef: "actuator_aaaaaaaaaaaaaaaaaaaaaaaa", sensor: { did: "secret-sensor", siid: 2, piid: 1 }, actuator: { target: { did: "secret-ac", siid: 2, piid: 3 }, mode: { did: "secret-ac", siid: 2, piid: 2 }, range: { min: 16, max: 30, step: 1 }, modes: [0, 1] }, capabilityRevision: "rev_a", sensorName: "温度计", actuatorName: "空调" });
   await writeClimateState("home-a", first, store);
   assert.equal((await readClimateState("home-b", store)).rooms.length, 0);
-  assert.doesNotMatch(JSON.stringify(publicClimateState(await readClimateState("home-a", store))), /secret-ac|secret-sensor|siid|piid|did/);
+  const publicState = publicClimateState(await readClimateState("home-a", store));
+  assert.doesNotMatch(JSON.stringify(publicState), /secret-ac|secret-sensor|siid|piid|did/);
+  assert.equal("samples" in publicState, false);
+  assert.equal("observations" in publicState, false);
   assert.equal(store.values.size, 1);
   await deleteClimateState("home-a", store);
   assert.equal(store.values.size, 0);
+});
+
+test("legacy climate objects migrate configuration only and are deleted", async () => {
+  const legacy = memoryStore(), current = memoryStore(), state = await readClimateState("home-migrate", legacy);
+  state.enabled = true;
+  state.rooms.push({ roomRef: "room_a", roomName: "卧室", sensorRef: "sensor_a", sensorName: "温度计", sensor: { did: "sensor", siid: 2, piid: 1 }, actuators: [] });
+  state.samples.push({ sampleRef: "sample_a", roomRef: "room_a", actuatorRef: "actuator_a", ambientTemperature: 22, targetTemperature: 24, mode: null, power: true, capturedAt: "2026-12-01T00:00:00Z" });
+  state.observations.push({ observationRef: "obs_a", roomRef: "room_a", actuatorRef: "actuator_a", ambientTemperature: 22, targetTemperature: 24, mode: null, powerOn: true, capturedAt: "2026-12-01T00:00:00Z", localHour: 8, dayOfWeek: 2, source: "external_override", excluded: false, previous: { targetTemperature: 23, mode: null } });
+  await writeClimateState("home-migrate", state, legacy);
+  const result = await migrateLegacyClimateStore({}, current, legacy);
+  assert.deepEqual(result, { migrated: 1, deleted: 1 });
+  assert.equal(legacy.values.size, 0);
+  const migrated = await readClimateState("home-migrate", current);
+  assert.equal(migrated.enabled, true);
+  assert.equal(migrated.rooms.length, 1);
+  assert.equal(migrated.samples.length, 0);
+  assert.equal(migrated.observations.length, 0);
+  assert.equal(migrated.profileRevisions.length, 0);
+});
+
+test("browser climate state is a bounded projection, never the whole history file", async () => {
+  const state = await readClimateState("home-bounded", memoryStore());
+  state.samples = Array.from({ length: 50 }, (_, index) => ({ sampleRef: `sample_${index}`, roomRef: `room_${index}`, actuatorRef: `actuator_${index}`, ambientTemperature: 20, targetTemperature: 22, mode: null, power: true, capturedAt: new Date(Date.UTC(2026, 10, 1 + index)).toISOString() }));
+  state.observations = Array.from({ length: 25 }, (_, index) => ({ observationRef: `obs_${index}`, roomRef: "room_a", actuatorRef: "actuator_a", ambientTemperature: 20, targetTemperature: 22, mode: null, powerOn: true, capturedAt: new Date(Date.UTC(2026, 10, 1 + index)).toISOString(), localHour: 8, dayOfWeek: 1, source: "external_override", excluded: false, previous: { targetTemperature: 21, mode: null } }));
+  const result = publicClimateState(state);
+  assert.equal(result.latestSamples.length, 40);
+  assert.equal(result.recentObservations.length, 20);
+  assert.deepEqual(result.evidenceSummary, { sampleCount: 50, observationCount: 25 });
+  assert.equal("samples" in result, false);
+  assert.equal("observations" in result, false);
+  assert.equal("profileRevisions" in result, false);
+});
+
+test("legacy cleanup refuses an active namespace as its deletion source", async () => {
+  const store = memoryStore();
+  await assert.rejects(
+    () => migrateLegacyClimateStore({ AI_CLIMATE_MEMORY_STORE: "same-store", AI_CLIMATE_MEMORY_STORE_V2: "same-store" }, store, store),
+    error => error.code === "AI_CLIMATE_STORE_CONFIG_INVALID" && error.status === 500,
+  );
+});
+
+test("legacy cleanup never deletes a valid object when the v2 write fails", async () => {
+  const legacy = memoryStore(), current = memoryStore(), state = await readClimateState("home-write-failure", legacy);
+  state.enabled = true;
+  await writeClimateState("home-write-failure", state, legacy);
+  current.setJSON = async () => { throw new Error("fake write failure"); };
+  await assert.rejects(() => migrateLegacyClimateStore({}, current, legacy), error => error.code === "AI_CLIMATE_STORE_UNAVAILABLE");
+  assert.equal(legacy.values.size, 1);
 });
 
 test("all phase 1 API route modules delegate only to the climate read/derive service", async () => {
@@ -147,7 +199,7 @@ test("climate profiles render on the Environment page with no duplicate Climate 
   assert.doesNotMatch(settings, /<AdaptiveClimateProfiles/);
 });
 
-test("each room shows periodic history and the Agent final recommendation", async () => {
+test("each room shows only the latest cloud state and the Agent final recommendation", async () => {
   const component = await readFile(new URL("../app/components/ai-assistant/adaptive-climate-profiles.tsx", import.meta.url), "utf8");
   assert.match(component, /function RoomClimateReview/);
   assert.match(component, /Agent 当前建议/);
@@ -159,7 +211,10 @@ test("each room shows periodic history and the Agent final recommendation", asyn
   assert.match(component, /profiles:derive/);
   assert.match(component, /配置已保存/);
   assert.match(component, /操作失败（\$\{code\}）/);
-  assert.match(component, /历史状态/);
+  assert.match(component, /最新云端状态/);
+  assert.match(component, /recentObservations/);
+  assert.match(component, /latestSamples/);
+  assert.doesNotMatch(component, /data\?\.samples|data\?\.observations/);
   assert.match(component, /currentTimeWindow\(\).*ambientBand\(sample\.ambientTemperature\)/s);
   assert.match(component, /仅供审阅/);
 });

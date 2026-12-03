@@ -61,14 +61,15 @@ realm 固定为 `production`；各部署环境用不同的 token Secret 隔离�
 
 ## Adaptive climate profiles (Phase 1)
 
-The authenticated 3D view runs a visible/online observer with one request in flight,
-daily EdgeOne cloud sampling at 02:00 Asia/Shanghai. `/api/ai/climate/v1/*` authorizes
+An EdgeOne cloud task samples daily at 02:00 Asia/Shanghai. `/api/ai/climate/v1/*` authorizes
 the selected home, resolves configured MIoT properties server-side, and stores private
-bindings and 90-day history in `mijia-ai-climate-memory-v1`. The browser never polls or
-receives the full history for sampling. A separate Blob namespace holds a seven-day,
+bindings and 90-day history in `mijia-ai-climate-memory-v2`. Browser responses contain at
+most 20 recent manual observations, one latest sample per room/controller (maximum 40),
+evidence counts, and the current/reviewed profiles; raw history and revision archives never
+leave the server. A separate Blob namespace holds a seven-day,
 AES-GCM-sealed Xiaomi session binding keyed by a user hash. Agent requests contain only
-bounded, aggregated evidence cells; raw history remains in the Console store. Browser payloads contain only
-opaque references. Stable external changes need two samples; Console changes need a
+bounded, aggregated evidence cells; raw history remains in the Console store. Browser
+payloads contain only opaque references. Stable external changes need two samples; Console changes need a
 successful write and matching readback. The Console sends bounded identifier-free
 observations to the Agent for deterministic derivation. These routes have no device-write,
 scene, automation, or executor dependency; the settings UI is review-only.
@@ -90,13 +91,18 @@ controller's revision changes, Console removes that room/controller pair's sampl
 manual observations and derived cells before sampling again; values captured from an old
 MIoT meaning must never remain visible as thermostat history.
 
-Configuration, status history, profile matrices and manual-change review live on the
-Environment page rather than AI settings. Both the Environment page and the 3D page run
-the same visibility-aware observer. Every valid poll is eligible for a deduplicated
-15-minute status point even when no setting changed. Bounded periodic points are sent to
+Configuration, the latest status, profile matrices and a bounded recent manual-change
+review live on the Environment page rather than AI settings. The browser performs no
+climate sampling. Daily points are sent to
 deterministic derivation and may produce a low-confidence provisional target/mode
 suggestion; confirmed manual changes remain the higher-weight evidence required for a
 cell to become learned.
+
+Deployment switches the default namespace from `mijia-ai-climate-memory-v1` to
+`mijia-ai-climate-memory-v2`. On first access to a home, or during the next daily task, the
+server copies configuration only, discards all legacy samples, observations, profiles and
+runtime state, then deletes the legacy v1 object. Source and destination namespace names
+must differ; the migration fails closed rather than deleting the active namespace.
 The Environment page combines the general sensor snapshot/trend surface with climate
 history and recommendations. There is no separate Climate navigation tab.
 For each room/controller pair, Climate shows recent periodic history and a single

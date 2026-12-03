@@ -34,6 +34,7 @@ test("daily climate sampling deduplicates homes and can run only once per day", 
   let samples = 0, derivations = 0;
   const dependencies = {
     sessionStore: store,
+    migrate: async () => ({ migrated: 0, deleted: 0 }),
     homes: async () => [{ id: "home-a", name: "A" }],
     sample: async () => { samples++; return { state: { updatedAt: now.toISOString() }, sampled: true, newSamples: 1, acceptedOverrides: 0 }; },
     derive: async (_homeId, state) => { derivations++; return state; },

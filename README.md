@@ -78,6 +78,12 @@ npm run dev
 
 AI Agent 运行时位于独立的 `mijia-agent` 仓库（EdgeOne Makers Agent + Python assistant，生产地址 `https://agent.fabloki.xyz`）。本仓库保留 Cookie 鉴权的 Web Chat、会话、配额 API、principal 派生、短期 Automation Token 和 `/api/ai/tools` 服务端工具。直接客户端使用 Agent 的 `POST /ai/assistant`；模型访问由 Makers Gateway 提供，当前物理场景执行仍关闭。
 
+自适应气候数据默认保存在 `mijia-ai-climate-memory-v2`；可用
+`AI_CLIMATE_MEMORY_STORE_V2` 覆盖。旧的 `AI_CLIMATE_MEMORY_STORE` 仅表示待清理的
+v1 namespace。部署后首次家庭访问或下一次 02:00 云端任务会只迁移房间/设备配置，
+删除旧历史、观察、档案和运行态，并删除对应 v1 Blob。两个变量不得指向同一
+namespace。浏览器只接收有界摘要，不下载完整气候历史。
+
 Phase 2 的家庭读取通过 `/api/internal/assistant/v1/capabilities` 与
 `/api/internal/assistant/v1/tools:invoke` 提供。在「设置 → AI 助手访问权限」中，家庭成员
 逐房间开放环境指标、逐设备开放只读状态；另有独立且默认关闭的安全设备操作开关。设置页只列出环境采集器当前读到有效数值的房间与指标组合，以及设备状态采集器实际报告的设备；不会把全部指标套到每个房间。生产授权配置保存在
